@@ -9,9 +9,17 @@ countries.registerLocale(require("i18n-iso-countries/langs/en.json"));
 // BLOCKED NOTES
 // 375036_TNrPsXh0TD_R01-M006 -- should be included, forfeiture issue
 
-
-
-
+function chmodIfPermitted(target) {
+  try {
+    fs.chmodSync(target, 0o664);
+  } catch (err) {
+    if (err.code !== "EPERM") throw err;
+    console.warn(
+      `[update] could not chmod ${path.basename(target)} (owned by another ` +
+      `user); it was written successfully and is left as it is`
+    );
+  }
+}
 
 // Setup
 const DATA_DIR = path.join(__dirname, "..", "data");
@@ -43,6 +51,7 @@ const formatDate = (date) => date.toISOString().split("T")[0];
 
 
 const TOURNAMENT_CONDITIONS = `([[publishertier::!]])`;
+const LADDER_FORWARD_DAYS = 90;
 
 //Counry worker
 function getISOCode(countryName) {
@@ -358,6 +367,27 @@ async function fetchTournaments() {
 
   return all;
 }
+function buildPrizeLadders(placements) {
+  const byPage = new Map();
+
+  for (const p of placements) {
+    const placement = String(p.placement ?? "").trim();
+    if (!placement) continue; // no defined placements yet
+
+    const template = String(p.opponenttemplate ?? "").toLowerCase();
+    const name = String(p.opponentname ?? "").toLowerCase();
+    const occupied = template !== "tbd" && name !== "tbd" && name !== "";
+
+    if (!byPage.has(p.pagename)) byPage.set(p.pagename, []);
+    byPage.get(p.pagename).push({
+      placement,
+      prize: p.prizemoney || 0,
+      occupied,
+    });
+  }
+
+  return byPage;
+}
 
 function applyPlacements(events, placements) {
   const placementMap = {};
@@ -382,7 +412,7 @@ function applyPlacements(events, placements) {
   }
 }
 
-async function updateData({ backfillRosters = false, sourcePath, outputPath } = {}) {
+async function updateData({ backfillRosters = false, sourcePath, outputPath, includeUnfinished = false } = {}) {
   const today = new Date();
   const lastYear = new Date(today);
 
@@ -431,6 +461,26 @@ async function updateData({ backfillRosters = false, sourcePath, outputPath } = 
   const extractedEvents = extractEventsFromMatches(updatedWithEventId);
   const placements = await fetchPlacements(MATCH_CONDITIONS);
   applyPlacements(extractedEvents, placements);
+
+  let prizeLadders = new Map();
+  if (includeUnfinished) {
+    const horizon = new Date(today);
+    horizon.setDate(horizon.getDate() + LADDER_FORWARD_DAYS);
+    const LADDER_CONDITIONS = [
+      `[[date::>${formatDate(today)}]]`,
+      `[[date::<${formatDate(horizon)}]]`,
+      `([[publishertier::!]])`,
+    ].join(" AND ");
+
+    console.log(
+      `Fetching prize for ` +
+      `(${formatDate(today)} to ${formatDate(horizon)})`
+    );
+    const ladderPlacements = await fetchPlacements(LADDER_CONDITIONS);
+    prizeLadders = buildPrizeLadders(ladderPlacements);
+    console.log(`Prize ladders found for ${prizeLadders.size} event page(s)`);
+  }
+
   const tournaments = await fetchTournaments();
 
   const tournamentMap = Object.fromEntries(
@@ -457,6 +507,11 @@ async function updateData({ backfillRosters = false, sourcePath, outputPath } = 
       const formattedPrize = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(eventPrize);// issue is also most prevalent with Tier 1 events.
       event.prizePool = formattedPrize;
     }
+
+    if (event.finished === false) {
+      const ladder = prizeLadders.get(event.eventPage);
+      if (ladder && ladder.length) event.prizeLadder = ladder;
+    }
   }
 
   // data production
@@ -479,7 +534,10 @@ async function updateData({ backfillRosters = false, sourcePath, outputPath } = 
 
   console.log(`Previous sample snapshot created: ${snapshotName}`);
 
-  const EVENTS_REPORT_PATH = path.join(DATA_DIR, "updated_events.json");
+  const EVENTS_REPORT_PATH = path.join(
+    DATA_DIR,
+    includeUnfinished ? "updated_events_live.json" : "updated_events.json",
+  );
 
   // update log to track for changes, potential needed fixes &/ club share
   const newOrUpdatedEvents = extractedEvents.filter(
@@ -503,7 +561,7 @@ async function updateData({ backfillRosters = false, sourcePath, outputPath } = 
   const filteredSlim = slimUpdate.filter((e) => !blockedEvents.has(e.eventId));
 
   fs.writeFileSync(EVENTS_REPORT_PATH, JSON.stringify(filteredSlim, null, 2));
-  fs.chmodSync(EVENTS_REPORT_PATH, 0o664); 
+  chmodIfPermitted(EVENTS_REPORT_PATH);
 
   console.log("Updated events report saved");
 
@@ -513,17 +571,18 @@ async function updateData({ backfillRosters = false, sourcePath, outputPath } = 
 
   const finalEvents = [...mergedEventMap.values()];
 
-  const finishedEventIds = new Set(finalEvents.filter(e => e.finished).map(e => e.eventId));
+  const eventWanted = (e) => e.finished || includeUnfinished;
+  const keptEventIds = new Set(finalEvents.filter(eventWanted).map(e => e.eventId));
 
   const filteredMatches = updatedWithEventId.filter(
   (m) =>
     !blockedMatches.has(m.matchId) &&
     !blockedEvents.has(m.eventId) &&
-    finishedEventIds.has(m.eventId) 
+    keptEventIds.has(m.eventId) 
   );
 
   const filteredEvents = finalEvents.filter(
-    (e) => !blockedEvents.has(e.eventId) && e.finished
+    (e) => !blockedEvents.has(e.eventId) && eventWanted(e)
   );
 
   // Sort by matchStartTime, then matchId 
@@ -545,7 +604,7 @@ async function updateData({ backfillRosters = false, sourcePath, outputPath } = 
     output,
     JSON.stringify({ matches: filteredMatches, events: filteredEvents }, null, 2),
   );
-  fs.chmodSync(output, 0o664); 
+  chmodIfPermitted(output);
 
   if (backfillRosters) {
     const PUBLISH_DIR = path.join(DATA_DIR, "publish");
@@ -564,7 +623,7 @@ async function updateData({ backfillRosters = false, sourcePath, outputPath } = 
         2,
       ),
     );
-    fs.chmodSync(PUBLISH_PATH, 0o664); 
+    chmodIfPermitted(PUBLISH_PATH);
 
     console.log(`Matchdata published for usage`);
   }
