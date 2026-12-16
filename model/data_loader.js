@@ -143,13 +143,38 @@ class Event {
 function initTeams( matches, events, rankingContext, constants, globalMatches ) {
     let teams = [];
 
+    // Index, faster
+    const rostersByPlayer = new Map();
+    function indexRoster( team, players ) {
+        for ( const p of players ) {
+            const list = rostersByPlayer.get( p.playerId );
+            if ( list === undefined ) rostersByPlayer.set( p.playerId, [ team ] );
+            else if ( !list.includes( team ) ) list.push( team );
+        }
+    }
+
+    // Lookup within index to cut checked rosters
+    function findSharedRoster( players ) {
+        const candidates = new Set();
+        for ( const p of players ) {
+            const list = rostersByPlayer.get( p.playerId );
+            if ( list !== undefined ) for ( const team of list ) candidates.add( team );
+        }
+        let found;
+        for ( const team of candidates ) {
+            if ( ( found === undefined || team.rosterId < found.rosterId ) && team.sharesRoster( players ) ) found = team;
+        }
+        return found;
+    }
+
     function insertTeam( name, players, isForfeitMatch, teamId, teamImage ) {
 
-        let team = teams.find( team => team.sharesRoster(players) );
+        let team = findSharedRoster( players );
         if( team !== undefined ){
             if ( team.isPendingUpdate === true ){
                 team.name = name;
                 team.players = players;
+                indexRoster( team, players );
                 team.isPendingUpdate = isForfeitMatch;
                 team.teamId = teamId;
                 team.teamImage = teamImage;
@@ -161,6 +186,7 @@ function initTeams( matches, events, rankingContext, constants, globalMatches ) 
         let rosterId = teams.length;
         team = new Team( rosterId, name, players, isForfeitMatch, teamId, teamImage );
         teams.push( team );
+        indexRoster( team, players );
         return team;
     }
 
