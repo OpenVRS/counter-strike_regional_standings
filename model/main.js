@@ -126,9 +126,11 @@ async function run({
         const createAnchorRun = require('../tools/anchor_run');
         const createMatchesRun = require('../tools/matches_run');
         const createBasicAnchorRun = require('../tools/anchor_basic_worker');
+        const createEventPointsRun = require('../tools/event_points_run');
 
         const DB = createDB(chPool);
         const { anchorRun } = createAnchorRun(chPool);
+        const { eventPointsRun } = createEventPointsRun(chPool);
         const { matchesRun } = createMatchesRun(chPool);
         const { basicAnchorRun } = createBasicAnchorRun(chPool);
 
@@ -143,6 +145,7 @@ async function run({
             await matchesRun(matches, versionTimestamp, filename, runId, 0);
             await anchorRun(vals, runId, 0, filename, mostRecentMatch, versionTimestamp);
             await basicAnchorRun(versionTimestamp, filename, runId, mostRecentMatch, vals.seedVals.maxSeedValue);
+            await eventPointsRun({ matches, teams, filename, runId, type });
             await DB.setRunStage(runId, 1);
         } catch (err) {
             console.error("DB operation failed:", err);
