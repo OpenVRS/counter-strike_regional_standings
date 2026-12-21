@@ -273,7 +273,7 @@ class DataLoader
     // e.g. the team with the most prize winnings is not treated differently than the team
     // with the nth most prize winnings.
     setNthHighest( nth ) { this.rankingContext.setOutlierCount( nth ); }
-    loadData( versionTimestamp = -1, filename = DEFAULT_MATCHDATA_PATH, constants, matchItem, globalMatches, partialEvents, maxLimit, addMatches, addEvents )
+    loadData( versionTimestamp = -1, filename = DEFAULT_MATCHDATA_PATH, constants, matchItem, globalMatches, partialEvents, maxLimit, addMatches, addEvents, excludeEvents )
     {
         const data = fs.readFileSync( filename );
         const dataJson = JSON.parse( data );
@@ -300,6 +300,12 @@ class DataLoader
         let graceperiod = 30 * 24 * 3600; // 1 month
         this.rankingContext.setTimeWindow( startTime, endTime - graceperiod );
         matches = filterMatchesByTime( matches, startTime, endTime );
+
+        // Removed excluded matches
+        if ( Array.isArray( excludeEvents ) && excludeEvents.length > 0 ) {
+            const excluded = new Set( excludeEvents.map( String ) );
+            matches = matches.filter( match => !excluded.has( String( match.eventId ) ) );
+        }
         let events = {};
         if(partialEvents) {
 
